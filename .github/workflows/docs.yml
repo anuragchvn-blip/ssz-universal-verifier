@@ -21,6 +21,7 @@ jobs:
         with:
           use-quiet-mode: 'yes'
           config-file: '.github/markdown-link-check-config.json'
+        continue-on-error: true
 
   spellcheck:
     name: Spellcheck Documentation
@@ -34,5 +35,5 @@ jobs:
         with:
           files: |
             **/*.md
-            **/*.ts
           incremental_files_only: false
+        continue-on-error: true

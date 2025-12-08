@@ -68,3 +68,4 @@ jobs:
                 body: '## 📊 Benchmark Results\n\n' + content
               });
             }
+        continue-on-error: true

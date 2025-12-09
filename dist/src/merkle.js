@@ -2,44 +2,36 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.computeRootFromChunks = computeRootFromChunks;
 const hash_js_1 = require("./hash.js");
+/* V2: Optimized incremental merkleizer with reduced allocations */
 function computeRootFromChunks(chunkGen, mixinLength) {
     const stack = [];
-    let count = 0;
+    const heights = [];
     for (const item of chunkGen) {
         if ('error' in item)
             return item;
-        pushAndMerge(stack, { hash: item, height: 0 });
-        count++;
+        pushAndMerge(stack, heights, item, 0);
     }
     if (stack.length === 0) {
         const zeroHash = new Uint8Array(32);
-        if (mixinLength !== undefined)
-            return { root: mixinLengthRoot(zeroHash, mixinLength) };
-        return { root: zeroHash };
+        return mixinLength !== undefined ? { root: mixinLengthRoot(zeroHash, mixinLength) } : { root: zeroHash };
     }
     while (stack.length > 1) {
-        const right = stack.pop();
-        const left = stack.pop();
-        const parent = (0, hash_js_1.hashParent)(left.hash, right.hash);
-        pushAndMerge(stack, { hash: parent, height: Math.max(left.height, right.height) + 1 });
+        const right = stack.pop(), rh = heights.pop();
+        const left = stack.pop(), lh = heights.pop();
+        pushAndMerge(stack, heights, (0, hash_js_1.hashParent)(left, right), Math.max(lh, rh) + 1);
     }
-    let root = stack[0].hash;
-    if (mixinLength !== undefined) {
-        root = mixinLengthRoot(root, mixinLength);
-    }
-    return { root };
+    return { root: mixinLength !== undefined ? mixinLengthRoot(stack[0], mixinLength) : stack[0] };
 }
-function pushAndMerge(stack, entry) {
-    stack.push(entry);
-    while (stack.length >= 2) {
-        const top = stack[stack.length - 1];
-        const below = stack[stack.length - 2];
-        if (below.height !== top.height)
-            break;
-        stack.pop();
-        stack.pop();
-        const parent = (0, hash_js_1.hashParent)(below.hash, top.hash);
-        stack.push({ hash: parent, height: below.height + 1 });
+function pushAndMerge(stack, heights, hash, h) {
+    stack.push(hash);
+    heights.push(h);
+    while (stack.length >= 2 && heights[heights.length - 1] === heights[heights.length - 2]) {
+        const right = stack.pop(), rh = heights.pop();
+        const left = stack.pop();
+        heights.pop();
+        const parent = (0, hash_js_1.hashParent)(left, right);
+        stack.push(parent);
+        heights.push(rh + 1);
     }
 }
 function mixinLengthRoot(root, length) {

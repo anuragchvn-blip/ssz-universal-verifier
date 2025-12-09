@@ -1,7 +1,7 @@
 {
   "name": "ssz-universal-verifier",
-  "version": "1.0.0",
-  "description": "Production-grade, zero-dependency SSZ verifier with universal platform support (TypeScript, C, Rust, WASM)",
+  "version": "2.0.0",
+  "description": "High-performance, zero-dependency SSZ verifier with streaming support, optimized parsing, and universal platform compatibility (TypeScript, C, Rust, WASM)",
   "keywords": [
     "ssz",
     "ethereum",
@@ -64,6 +64,8 @@
     "bench:native": "npm run build:native && tsc && node dist/tests/bench-native.js",
     "build:native": "cd native && npm install && npm run build",
     "cli": "node bin/ssz-verify.js",
+    "cli:batch": "node bin/ssz-batch.js",
+    "cli:benchmark": "node bin/ssz-benchmark.js",
     "build:wasm": "cd wasm && npm run build",
     "build:wasm:all": "cd wasm && npm run build:all",
     "build:wasm:web": "cd wasm && npm run build:web",

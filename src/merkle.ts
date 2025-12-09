@@ -1,58 +1,43 @@
 import { hashLeaf, hashParent } from './hash.js';
 import { SszError } from './types.js';
 
-/* Incremental merkleizer: stack-based binary carry algorithm */
-/* invariant: stack heights strictly increasing bottom->top; merging identical heights reduces stack depth */
-
-interface StackEntry {
-  hash: Uint8Array;
-  height: number;
-}
+/* V2: Optimized incremental merkleizer with reduced allocations */
 
 export function computeRootFromChunks(
   chunkGen: Generator<Uint8Array | { error: SszError; msg: string }>,
   mixinLength?: number
 ): { root: Uint8Array } | { error: SszError; msg: string } {
-  const stack: StackEntry[] = [];
-  let count = 0;
+  const stack: Uint8Array[] = [];
+  const heights: number[] = [];
 
   for (const item of chunkGen) {
     if ('error' in item) return item;
-    pushAndMerge(stack, { hash: item, height: 0 });
-    count++;
+    pushAndMerge(stack, heights, item, 0);
   }
 
   if (stack.length === 0) {
     const zeroHash = new Uint8Array(32);
-    if (mixinLength !== undefined) return { root: mixinLengthRoot(zeroHash, mixinLength) };
-    return { root: zeroHash };
+    return mixinLength !== undefined ? { root: mixinLengthRoot(zeroHash, mixinLength) } : { root: zeroHash };
   }
 
   while (stack.length > 1) {
-    const right = stack.pop()!;
-    const left = stack.pop()!;
-    const parent = hashParent(left.hash, right.hash);
-    pushAndMerge(stack, { hash: parent, height: Math.max(left.height, right.height) + 1 });
+    const right = stack.pop()!, rh = heights.pop()!;
+    const left = stack.pop()!, lh = heights.pop()!;
+    pushAndMerge(stack, heights, hashParent(left, right), Math.max(lh, rh) + 1);
   }
 
-  let root = stack[0].hash;
-  if (mixinLength !== undefined) {
-    root = mixinLengthRoot(root, mixinLength);
-  }
-
-  return { root };
+  return { root: mixinLength !== undefined ? mixinLengthRoot(stack[0], mixinLength) : stack[0] };
 }
 
-function pushAndMerge(stack: StackEntry[], entry: StackEntry): void {
-  stack.push(entry);
-  while (stack.length >= 2) {
-    const top = stack[stack.length - 1];
-    const below = stack[stack.length - 2];
-    if (below.height !== top.height) break;
-    stack.pop();
-    stack.pop();
-    const parent = hashParent(below.hash, top.hash);
-    stack.push({ hash: parent, height: below.height + 1 });
+function pushAndMerge(stack: Uint8Array[], heights: number[], hash: Uint8Array, h: number): void {
+  stack.push(hash);
+  heights.push(h);
+  while (stack.length >= 2 && heights[heights.length - 1] === heights[heights.length - 2]) {
+    const right = stack.pop()!, rh = heights.pop()!;
+    const left = stack.pop()!; heights.pop();
+    const parent = hashParent(left, right);
+    stack.push(parent);
+    heights.push(rh + 1);
   }
 }
 

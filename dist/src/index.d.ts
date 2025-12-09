@@ -13,4 +13,14 @@ export declare function sszStreamRootFromReader(td: TypeDesc, reader: (buf: Uint
     error: SszError;
     msg: string;
 };
+export declare function sszBatchVerify(items: Array<{
+    td: TypeDesc;
+    bytes: Uint8Array;
+    expectedRoot: Uint8Array;
+}>): Array<{
+    index: number;
+    success: boolean;
+    error?: SszError;
+    msg?: string;
+}>;
 //# sourceMappingURL=index.d.ts.map

@@ -36,17 +36,36 @@ export function sszStreamRootFromReader(
   td: TypeDesc,
   reader: (buf: Uint8Array) => number
 ): { root: Uint8Array } | { error: SszError; msg: string } {
-  const tempBuf = new Uint8Array(8192);
-  let allBytes = new Uint8Array(0);
+  const chunks: Uint8Array[] = [];
+  const buf = new Uint8Array(16384);
+  let totalLen = 0;
 
   while (true) {
-    const n = reader(tempBuf);
+    const n = reader(buf);
     if (n === 0) break;
-    const newAll = new Uint8Array(allBytes.length + n);
-    newAll.set(allBytes, 0);
-    newAll.set(tempBuf.subarray(0, n), allBytes.length);
-    allBytes = newAll;
+    chunks.push(buf.slice(0, n));
+    totalLen += n;
+  }
+
+  const allBytes = new Uint8Array(totalLen);
+  let offset = 0;
+  for (const chunk of chunks) {
+    allBytes.set(chunk, offset);
+    offset += chunk.length;
   }
 
   return sszStreamRootFromSlice(td, allBytes);
+}
+
+// V2: Batch verification for multiple inputs
+export function sszBatchVerify(
+  items: Array<{ td: TypeDesc; bytes: Uint8Array; expectedRoot: Uint8Array }>
+): Array<{ index: number; success: boolean; error?: SszError; msg?: string }> {
+  return items.map((item, index) => {
+    const result = sszStreamRootFromSlice(item.td, item.bytes);
+    if ('error' in result) return { index, success: false, error: result.error, msg: result.msg };
+    const match = result.root.length === item.expectedRoot.length && 
+                  result.root.every((v, i) => v === item.expectedRoot[i]);
+    return { index, success: match };
+  });
 }

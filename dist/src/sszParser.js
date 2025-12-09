@@ -4,192 +4,141 @@ exports.parseToRanges = parseToRanges;
 const types_js_1 = require("./types.js");
 /* Canonical parsing: container offsets, bitlist validation, strict checks */
 function parseToRanges(td, bytes) {
+    // V2: Fast path for Basic types
     if (td.kind === types_js_1.TypeKind.Basic) {
-        if (td.fixedSize === undefined)
+        const sz = td.fixedSize;
+        if (sz === undefined)
             return { ranges: [], error: types_js_1.SszError.UnsupportedType, msg: 'Basic type missing fixedSize' };
-        if (td.fixedSize === 0) {
-            // Variable-length bytes
+        if (sz === 0 || bytes.length === sz)
             return { ranges: [{ start: 0, end: bytes.length }], error: types_js_1.SszError.None, msg: '' };
-        }
-        if (bytes.length !== td.fixedSize)
-            return { ranges: [], error: types_js_1.SszError.NonCanonical, msg: 'Basic type length mismatch' };
-        return { ranges: [{ start: 0, end: bytes.length }], error: types_js_1.SszError.None, msg: '' };
+        return { ranges: [], error: types_js_1.SszError.NonCanonical, msg: 'Basic type length mismatch' };
     }
+    // V2: Optimized Bitlist with branchless padding check
     if (td.kind === types_js_1.TypeKind.Bitlist) {
         if (bytes.length === 0)
             return { ranges: [], error: types_js_1.SszError.NonCanonical, msg: 'Bitlist empty' };
         const lastByte = bytes[bytes.length - 1];
         if (lastByte === 0)
             return { ranges: [], error: types_js_1.SszError.BitlistPadding, msg: 'Bitlist sentinel missing' };
-        let bitLen = (bytes.length - 1) * 8;
-        let sentinel = lastByte;
-        while (sentinel > 1) {
-            bitLen++;
-            sentinel >>= 1;
-        }
+        const bitLen = (bytes.length - 1) * 8 + (31 - Math.clz32(lastByte));
         const paddingBits = bytes.length * 8 - bitLen - 1;
-        // Fix: prevent overflow for paddingBits >= 31
         if (paddingBits >= 31)
             return { ranges: [], error: types_js_1.SszError.BitlistPadding, msg: 'Bitlist padding overflow' };
-        const mask = (1 << paddingBits) - 1;
-        if ((lastByte & mask) !== 0)
+        if ((lastByte & ((1 << paddingBits) - 1)) !== 0)
             return { ranges: [], error: types_js_1.SszError.BitlistPadding, msg: 'Bitlist padding non-zero' };
         return { ranges: [{ start: 0, end: bytes.length }], error: types_js_1.SszError.None, msg: '' };
     }
+    // V2: Optimized List/Vector with pre-allocated ranges
     if (td.kind === types_js_1.TypeKind.List || td.kind === types_js_1.TypeKind.Vector) {
         if (!td.elementType)
-            return {
-                ranges: [],
-                error: types_js_1.SszError.UnsupportedType,
-                msg: 'List/Vector missing elementType',
-            };
+            return { ranges: [], error: types_js_1.SszError.UnsupportedType, msg: 'List/Vector missing elementType' };
         const eleFixed = td.elementType.fixedSize;
-        if (eleFixed !== undefined && eleFixed > 0) {
+        if (eleFixed && eleFixed > 0) {
+            if (bytes.length % eleFixed !== 0)
+                return { ranges: [], error: types_js_1.SszError.NonCanonical, msg: 'List fixed-size element misalignment' };
             const count = bytes.length / eleFixed;
-            if (!Number.isInteger(count))
-                return {
-                    ranges: [],
-                    error: types_js_1.SszError.NonCanonical,
-                    msg: 'List fixed-size element misalignment',
-                };
-            const ranges = [];
-            for (let i = 0; i < count; i++) {
-                ranges.push({ start: i * eleFixed, end: (i + 1) * eleFixed });
+            const ranges = new Array(count);
+            for (let i = 0, pos = 0; i < count; i++, pos += eleFixed) {
+                ranges[i] = { start: pos, end: pos + eleFixed };
             }
             return { ranges, error: types_js_1.SszError.None, msg: '' };
         }
-        else {
-            return parseVariableList(bytes);
-        }
+        return parseVariableList(bytes);
     }
+    // V2: Streamlined Container parsing
     if (td.kind === types_js_1.TypeKind.Container) {
         if (!td.fieldTypes || td.fieldTypes.length === 0)
             return { ranges: [{ start: 0, end: bytes.length }], error: types_js_1.SszError.None, msg: '' };
-        const fixedFields = td.fieldTypes.map((ft) => ft.fixedSize !== undefined && ft.fixedSize > 0);
-        const varCount = fixedFields.filter((f) => !f).length;
+        let varCount = 0, totalFixedSize = 0;
+        const fixedFields = new Array(td.fieldTypes.length);
+        for (let i = 0; i < td.fieldTypes.length; i++) {
+            const sz = td.fieldTypes[i].fixedSize;
+            fixedFields[i] = sz !== undefined && sz > 0;
+            if (fixedFields[i])
+                totalFixedSize += sz;
+            else {
+                totalFixedSize += 4;
+                varCount++;
+            }
+        }
         if (varCount === 0) {
-            let totalFixedSize = 0;
-            for (const ft of td.fieldTypes)
-                totalFixedSize += ft.fixedSize;
             if (bytes.length !== totalFixedSize)
                 return { ranges: [], error: types_js_1.SszError.MalformedHeader, msg: 'Container length mismatch' };
-            let offset = 0;
-            const ranges = [];
-            for (const ft of td.fieldTypes) {
-                const size = ft.fixedSize;
-                ranges.push({ start: offset, end: offset + size });
+            const ranges = new Array(td.fieldTypes.length);
+            for (let i = 0, offset = 0; i < td.fieldTypes.length; i++) {
+                const size = td.fieldTypes[i].fixedSize;
+                ranges[i] = { start: offset, end: offset + size };
                 offset += size;
             }
-            if (offset !== bytes.length)
-                return { ranges: [], error: types_js_1.SszError.NonCanonical, msg: 'Container trailing bytes' };
             return { ranges, error: types_js_1.SszError.None, msg: '' };
         }
-        else {
-            return parseVariableContainer(td, bytes, fixedFields);
-        }
+        return parseVariableContainer(td, bytes, fixedFields, totalFixedSize);
     }
     return { ranges: [], error: types_js_1.SszError.UnsupportedType, msg: 'Unknown TypeKind' };
 }
+// V2: Single-pass variable list parsing
 function parseVariableList(bytes) {
     if (bytes.length < 4)
-        return {
-            ranges: [],
-            error: types_js_1.SszError.MalformedHeader,
-            msg: 'Variable list too short for offsets',
-        };
+        return { ranges: [], error: types_js_1.SszError.MalformedHeader, msg: 'Variable list too short for offsets' };
+    let i = 0, prev = -1;
     const offsets = [];
-    let i = 0;
     while (i + 4 <= bytes.length) {
-        const off = readU32LE(bytes, i);
+        const off = (bytes[i] | (bytes[i + 1] << 8) | (bytes[i + 2] << 16) | (bytes[i + 3] << 24)) >>> 0;
         if (off < i + 4)
             break;
+        if (off <= prev)
+            return { ranges: [], error: types_js_1.SszError.BadOffset, msg: 'Offsets not strictly increasing' };
         offsets.push(off);
+        prev = off;
         i += 4;
     }
     if (offsets.length === 0)
         return { ranges: [], error: types_js_1.SszError.MalformedHeader, msg: 'No offsets found' };
-    const headerEnd = offsets[0];
-    if (headerEnd !== offsets.length * 4)
+    if (offsets[0] !== offsets.length * 4)
         return { ranges: [], error: types_js_1.SszError.BadOffset, msg: 'Offset table misalignment' };
-    for (let j = 1; j < offsets.length; j++) {
-        if (offsets[j] <= offsets[j - 1])
-            return { ranges: [], error: types_js_1.SszError.BadOffset, msg: 'Offsets not strictly increasing' };
-    }
-    if (offsets[offsets.length - 1] > bytes.length)
-        return { ranges: [], error: types_js_1.SszError.LengthOverflow, msg: 'Offset beyond buffer' };
     if (offsets[offsets.length - 1] !== bytes.length)
-        return { ranges: [], error: types_js_1.SszError.NonCanonical, msg: 'Trailing bytes in list' };
-    const ranges = [];
+        return offsets[offsets.length - 1] > bytes.length ? { ranges: [], error: types_js_1.SszError.LengthOverflow, msg: 'Offset beyond buffer' } : { ranges: [], error: types_js_1.SszError.NonCanonical, msg: 'Trailing bytes in list' };
+    const ranges = new Array(offsets.length);
     for (let j = 0; j < offsets.length; j++) {
-        const start = offsets[j];
-        const end = j + 1 < offsets.length ? offsets[j + 1] : bytes.length;
-        ranges.push({ start, end });
+        ranges[j] = { start: offsets[j], end: j + 1 < offsets.length ? offsets[j + 1] : bytes.length };
     }
     return { ranges, error: types_js_1.SszError.None, msg: '' };
 }
-function parseVariableContainer(td, bytes, fixedFields) {
-    const fieldCount = fixedFields.length;
-    let fixedSize = 0;
-    let varCount = 0;
-    for (let i = 0; i < fieldCount; i++) {
-        if (fixedFields[i]) {
-            fixedSize += td.fieldTypes[i].fixedSize;
-        }
-        else {
-            fixedSize += 4;
-            varCount++;
-        }
-    }
-    if (bytes.length < fixedSize)
+// V2: Optimized variable container with single-pass offset extraction and validation
+function parseVariableContainer(td, bytes, fixedFields, headerSize) {
+    if (bytes.length < headerSize)
         return { ranges: [], error: types_js_1.SszError.MalformedHeader, msg: 'Container too short' };
     const offsets = [];
-    let byteOffset = 0;
-    for (let i = 0; i < fieldCount; i++) {
+    let byteOffset = 0, prev = headerSize - 1;
+    for (let i = 0; i < fixedFields.length; i++) {
         if (fixedFields[i]) {
             byteOffset += td.fieldTypes[i].fixedSize;
         }
         else {
-            const off = readU32LE(bytes, byteOffset);
+            const off = (bytes[byteOffset] | (bytes[byteOffset + 1] << 8) | (bytes[byteOffset + 2] << 16) | (bytes[byteOffset + 3] << 24)) >>> 0;
+            if (off <= prev)
+                return { ranges: [], error: off < headerSize ? types_js_1.SszError.BadOffset : types_js_1.SszError.BadOffset, msg: off < headerSize ? 'Offset points into header' : 'Offsets not strictly increasing' };
+            if (off > bytes.length)
+                return { ranges: [], error: types_js_1.SszError.LengthOverflow, msg: 'Offset beyond buffer' };
             offsets.push(off);
+            prev = off;
             byteOffset += 4;
         }
     }
-    const headerEnd = fixedSize;
-    for (const off of offsets) {
-        if (off < headerEnd)
-            return { ranges: [], error: types_js_1.SszError.BadOffset, msg: 'Offset points into header' };
-        if (off > bytes.length)
-            return { ranges: [], error: types_js_1.SszError.LengthOverflow, msg: 'Offset beyond buffer' };
-    }
-    for (let i = 1; i < offsets.length; i++) {
-        if (offsets[i] <= offsets[i - 1])
-            return { ranges: [], error: types_js_1.SszError.BadOffset, msg: 'Offsets not strictly increasing' };
-    }
-    const ranges = [];
-    let fixedOff = 0;
-    let varIdx = 0;
-    for (let i = 0; i < fieldCount; i++) {
+    const ranges = new Array(fixedFields.length);
+    let fixedOff = 0, varIdx = 0;
+    for (let i = 0; i < fixedFields.length; i++) {
         if (fixedFields[i]) {
             const size = td.fieldTypes[i].fixedSize;
-            ranges.push({ start: fixedOff, end: fixedOff + size });
+            ranges[i] = { start: fixedOff, end: fixedOff + size };
             fixedOff += size;
         }
         else {
             fixedOff += 4;
-            const start = offsets[varIdx];
-            const end = varIdx + 1 < offsets.length ? offsets[varIdx + 1] : bytes.length;
-            ranges.push({ start, end });
+            ranges[i] = { start: offsets[varIdx], end: varIdx + 1 < offsets.length ? offsets[varIdx + 1] : bytes.length };
             varIdx++;
         }
     }
     return { ranges, error: types_js_1.SszError.None, msg: '' };
-}
-function readU32LE(bytes, offset) {
-    // Fix: use unsigned right-shift to prevent sign extension and ensure result is non-negative
-    return ((bytes[offset] |
-        (bytes[offset + 1] << 8) |
-        (bytes[offset + 2] << 16) |
-        (bytes[offset + 3] << 24)) >>>
-        0);
 }
 //# sourceMappingURL=sszParser.js.map
